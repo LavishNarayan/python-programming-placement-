@@ -1,0 +1,87 @@
+name: Daily FAANG Python Lesson
+
+on:
+  schedule:
+    # 8:00 PM IST daily (14:30 UTC)
+    - cron: '30 14 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: daily-faang-python-lesson
+  cancel-in-progress: false
+
+jobs:
+  generate-daily-lesson:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Generate next sequential daily lesson
+        id: generate
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python scripts/generate_daily_lesson.py
+
+      - name: Verify generated Python syntax and pytest suites
+        shell: bash
+        run: |
+          shopt -s nullglob
+          python -m py_compile scripts/generate_daily_lesson.py
+
+          py_files=(module-*/topic-*/*.py)
+          if [ ${#py_files[@]} -gt 0 ]; then
+            echo "Running py_compile across ${#py_files[@]} generated Python files..."
+            python -m py_compile "${py_files[@]}"
+          fi
+
+          test_files=(module-*/topic-*/test_solution.py)
+          if [ ${#test_files[@]} -gt 0 ]; then
+            echo "Running pytest across ${#test_files[@]} topic test suites..."
+            for test_file in "${test_files[@]}"; do
+              topic_dir="$(dirname "$test_file")"
+              PYTHONPATH="$topic_dir" python -m pytest -q "$test_file"
+            done
+          fi
+
+      - name: Commit and push new lesson to main
+        env:
+          GENERATED: ${{ steps.generate.outputs.generated }}
+          DAY: ${{ steps.generate.outputs.day }}
+          TOPIC_TITLE: ${{ steps.generate.outputs.title }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No repository changes detected; skipping commit."
+            exit 0
+          fi
+
+          if [ -n "${DAY}" ] && [ -n "${TOPIC_TITLE}" ]; then
+            COMMIT_MSG="feat(daily): add day ${DAY} - ${TOPIC_TITLE}"
+          else
+            COMMIT_MSG="feat(daily): update daily FAANG Python curriculum progress"
+          fi
+
+          git commit -m "${COMMIT_MSG}"
+          git push origin main

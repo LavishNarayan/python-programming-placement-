@@ -1,0 +1,242 @@
+[
+  {
+    "day": 1,
+    "module": 1,
+    "topic_num": 1,
+    "slug": "bytecode-pvm-references",
+    "title": "Bytecode, PVM & Variables as Object References",
+    "completed": false
+  },
+  {
+    "day": 2,
+    "module": 1,
+    "topic_num": 2,
+    "slug": "mutability-and-copying",
+    "title": "Mutability, Memory Aliasing & Shallow vs. Deep Copying",
+    "completed": false
+  },
+  {
+    "day": 3,
+    "module": 1,
+    "topic_num": 3,
+    "slug": "identity-equality-comprehensions",
+    "title": "Object Identity (is vs ==), Interning & Comprehensions",
+    "completed": false
+  },
+  {
+    "day": 4,
+    "module": 2,
+    "topic_num": 1,
+    "slug": "list-tuple-str-internals",
+    "title": "list, tuple & str CPython Internals and Big-O Mechanics",
+    "completed": false
+  },
+  {
+    "day": 5,
+    "module": 2,
+    "topic_num": 2,
+    "slug": "dict-set-hash-tables",
+    "title": "dict & set Compact Hash Tables, Open Addressing & Collisions",
+    "completed": false
+  },
+  {
+    "day": 6,
+    "module": 2,
+    "topic_num": 3,
+    "slug": "pyobject-arrays-collections-heapq-bisect",
+    "title": "PyObject vs. C Arrays & Production stdlib (collections, heapq, bisect)",
+    "completed": false
+  },
+  {
+    "day": 7,
+    "module": 3,
+    "topic_num": 1,
+    "slug": "legb-closures-late-binding",
+    "title": "LEGB Scope, Cell Objects, Closures & Late-Binding Traps",
+    "completed": false
+  },
+  {
+    "day": 8,
+    "module": 3,
+    "topic_num": 2,
+    "slug": "functools-higher-order-functions",
+    "title": "functools Mastery (wraps, lru_cache, partial, singledispatch)",
+    "completed": false
+  },
+  {
+    "day": 9,
+    "module": 3,
+    "topic_num": 3,
+    "slug": "production-decorators",
+    "title": "Production Decorators (Retry, Rate-Limit, Auth & Telemetry)",
+    "completed": false
+  },
+  {
+    "day": 10,
+    "module": 4,
+    "topic_num": 1,
+    "slug": "dunder-methods-and-mro",
+    "title": "Python Data Model Dunder Methods & C3 Linearization (MRO)",
+    "completed": false
+  },
+  {
+    "day": 11,
+    "module": 4,
+    "topic_num": 2,
+    "slug": "descriptors-slots-dataclass",
+    "title": "Descriptors, __slots__ Memory Optimization & Modern dataclasses",
+    "completed": false
+  },
+  {
+    "day": 12,
+    "module": 4,
+    "topic_num": 3,
+    "slug": "protocol-and-pydantic-v2",
+    "title": "Clean Interfaces with typing.Protocol & Pydantic v2 Validation",
+    "completed": false
+  },
+  {
+    "day": 13,
+    "module": 5,
+    "topic_num": 1,
+    "slug": "iterators-generators-streaming-etl",
+    "title": "Iterators, Generators (yield) & Memory-Safe Streaming ETL",
+    "completed": false
+  },
+  {
+    "day": 14,
+    "module": 5,
+    "topic_num": 2,
+    "slug": "context-managers",
+    "title": "Sync & Async Context Managers (contextlib & AsyncExitStack)",
+    "completed": false
+  },
+  {
+    "day": 15,
+    "module": 5,
+    "topic_num": 3,
+    "slug": "gc-and-profiling",
+    "title": "Garbage Collection Internals & Profiling (tracemalloc, cProfile)",
+    "completed": false
+  },
+  {
+    "day": 16,
+    "module": 6,
+    "topic_num": 1,
+    "slug": "gil-and-concurrency-models",
+    "title": "CPython GIL Internals & Choosing I/O vs. CPU Concurrency Models",
+    "completed": false
+  },
+  {
+    "day": 17,
+    "module": 6,
+    "topic_num": 2,
+    "slug": "asyncio-event-loop-taskgroup-semaphore",
+    "title": "AsyncIO Event Loop, TaskGroup, Semaphore & Structured Concurrency",
+    "completed": false
+  },
+  {
+    "day": 18,
+    "module": 6,
+    "topic_num": 3,
+    "slug": "threading-and-multiprocessing",
+    "title": "threading vs. multiprocessing, Locks, IPC & ProcessPoolExecutor",
+    "completed": false
+  },
+  {
+    "day": 19,
+    "module": 7,
+    "topic_num": 1,
+    "slug": "fastapi-architecture",
+    "title": "FastAPI Architecture: Dependency Injection, Lifespan & Async Routing",
+    "completed": false
+  },
+  {
+    "day": 20,
+    "module": 7,
+    "topic_num": 2,
+    "slug": "django-drf-vs-fastapi",
+    "title": "Django/DRF vs. FastAPI: Architecture, Middleware & Service Trade-offs",
+    "completed": false
+  },
+  {
+    "day": 21,
+    "module": 7,
+    "topic_num": 3,
+    "slug": "async-sqlalchemy-and-n-plus-one",
+    "title": "Async SQLAlchemy, Transaction Boundaries & Eliminating N+1 Queries",
+    "completed": false
+  },
+  {
+    "day": 22,
+    "module": 7,
+    "topic_num": 4,
+    "slug": "redis-caching-and-locks",
+    "title": "Redis Caching Patterns, Stampede Protection & Distributed Locks",
+    "completed": false
+  },
+  {
+    "day": 23,
+    "module": 7,
+    "topic_num": 5,
+    "slug": "celery-arq-and-circuit-breakers",
+    "title": "Distributed Task Queues (Celery/ARQ), Idempotency & Circuit Breakers",
+    "completed": false
+  },
+  {
+    "day": 24,
+    "module": 7,
+    "topic_num": 6,
+    "slug": "mypy-pytest-docker-security",
+    "title": "Production Hardening: Strict mypy, pytest Architecture, Docker & Security",
+    "completed": false
+  },
+  {
+    "day": 25,
+    "module": 8,
+    "topic_num": 1,
+    "slug": "numpy-vectorization-and-strides",
+    "title": "NumPy Internals: Contiguous Memory, Strides, Views & Vectorization",
+    "completed": false
+  },
+  {
+    "day": 26,
+    "module": 8,
+    "topic_num": 2,
+    "slug": "pandas-vs-polars",
+    "title": "High-Throughput DataFrames: Pandas vs. Polars Lazy Execution",
+    "completed": false
+  },
+  {
+    "day": 27,
+    "module": 8,
+    "topic_num": 3,
+    "slug": "pytorch-training-and-autograd",
+    "title": "PyTorch Fundamentals: Tensor Memory, Autograd Graphs & Training Loops",
+    "completed": false
+  },
+  {
+    "day": 28,
+    "module": 8,
+    "topic_num": 4,
+    "slug": "serving-models-and-llms",
+    "title": "Serving Models & LLMs (FastAPI, ONNX, vLLM & Dynamic Micro-Batching)",
+    "completed": false
+  },
+  {
+    "day": 29,
+    "module": 9,
+    "topic_num": 1,
+    "slug": "python-dsa-templates-and-internals-traps",
+    "title": "FAANG Python DSA Templates & CPython Internals Interview Traps",
+    "completed": false
+  },
+  {
+    "day": 30,
+    "module": 9,
+    "topic_num": 2,
+    "slug": "backend-lld-and-aiml-system-design",
+    "title": "Backend LLD (LRU Cache, Rate Limiter) & AI/ML System Design",
+    "completed": false
+  }
+]
