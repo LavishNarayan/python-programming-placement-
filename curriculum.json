@@ -13,7 +13,7 @@
     "topic_num": 2,
     "slug": "mutability-and-copying",
     "title": "Mutability, Memory Aliasing & Shallow vs. Deep Copying",
-    "completed": false
+    "completed": true
   },
   {
     "day": 3,
