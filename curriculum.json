@@ -5,7 +5,7 @@
     "topic_num": 1,
     "slug": "bytecode-pvm-references",
     "title": "Bytecode, PVM & Variables as Object References",
-    "completed": false
+    "completed": true
   },
   {
     "day": 2,
