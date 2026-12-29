@@ -29,7 +29,7 @@
     "topic_num": 1,
     "slug": "list-tuple-str-internals",
     "title": "list, tuple & str CPython Internals and Big-O Mechanics",
-    "completed": false
+    "completed": true
   },
   {
     "day": 5,
