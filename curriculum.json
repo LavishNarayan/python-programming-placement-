@@ -19,9 +19,9 @@
     "day": 3,
     "module": 1,
     "topic_num": 3,
-    "slug": "identity-equality-comprehensions",
-    "title": "Object Identity (is vs ==), Interning & Comprehensions",
-    "completed": false
+    "slug": "comprehensions-generators-walrus",
+    "title": "Comprehensions, Generator Expressions, Walrus Operator & PEP 709",
+    "completed": true
   },
   {
     "day": 4,

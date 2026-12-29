@@ -314,12 +314,12 @@ def stream_valid_latencies(
 
 1. **Input Stream (`lines: Iterable[str]`)**:
    - An arbitrary—potentially **infinite**—stream of raw telemetry log lines.
-   - Well-formed lines contain **exactly two** comma-separated fields: `"<request_id>,<latency>"` (with optional surrounding whitespace or trailing `\n` / `\r\n`, e.g., `"  req-042 , 18.75 \n"`).
+   - Well-formed lines contain two colon-separated fields: `"<request_id>:<latency>"` (with optional surrounding whitespace or trailing `\n` / `\r\n`, e.g., `"  req-042 : 18.75 \n"`).
 2. **Filtering & Parsing Rules**:
    - Skip blank or whitespace-only lines (`""`, `"   "`, `"\t\n"`).
-   - Skip malformed lines that do not split into **exactly two** comma-separated fields (e.g., `"bad_line"`, `"req-1 10.0"`, `"req-1,10.0,extra"`).
-   - Strip whitespace around `request_id` and skip if `request_id` is empty (e.g., `",12.5"`).
-   - Parse the latency field as `float`; skip if non-numeric (e.g., `"req-1,timeout"`, `"req-1,"`) or non-finite (`NaN`, `inf`, `-inf` via `math.isfinite`).
+   - Skip malformed lines without `:` (or with extra colons in the numeric segment, e.g., `"bad_line"`, `"req-1 10.0"`, `"req-1:10.0:extra"`).
+   - Strip whitespace around `request_id` and skip if `request_id` is empty (e.g., `":12.5"`).
+   - Parse the latency field as `float`; skip if non-numeric (e.g., `"req-1:timeout"`, `"req-1:"`) or non-finite (`NaN`, `inf`, `-inf` via `math.isfinite`).
    - Keep only records within **inclusive** bounds: `0.0 <= latency <= max_latency` (filter out negative latencies and latencies strictly above `max_latency`).
 3. **Lazy $O(1)$ Streaming Contract**:
    - Return a lazy `Iterator[tuple[str, float]]` (for example, a generator expression using `:=` with a small parser helper, or a `yield` generator using `:=`).
