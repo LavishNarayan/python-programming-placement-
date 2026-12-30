@@ -2,7 +2,16 @@
 
 **Track:** 70% Production Backend Engineering / 30% AI & ML Systems  
 **Schedule:** Daily at 8:00 PM IST (`14:30 UTC`) via GitHub Actions + Gemini API  
-**Completed:** 4 / 30 Days
+**Completed:** 4 / 30 Days  
+**Active Topic:** Module 02, Topic 02 — `In Progress (Checkpoint Pending)`
+
+---
+
+## In Progress
+
+| Date (IST) | Module | Topic | Status | Lesson Folder |
+| :--- | :--- | :--- | :--- | :--- |
+| 2026-12-30 | Module 02 | Day 05 (Topic 02) — `dict` & `set` Compact Hash Tables, Open Addressing & Collisions | `In Progress (Checkpoint Pending)` | [`module-02/topic-02-dict-set-hash-tables`](module-02/topic-02-dict-set-hash-tables/) |
 
 ---
 
