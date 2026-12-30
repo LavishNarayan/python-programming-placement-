@@ -42,3 +42,11 @@ Each daily run creates a self-contained topic folder containing 5 files:
 | **Module 07** | Production Backend Engineering (FastAPI, Django/DRF, Async SQLAlchemy/N+1, Redis, Celery/ARQ, `mypy`/`pytest`/Docker/Security) | Days 19–24 |
 | **Module 08** | AI/ML & Numerical Python (NumPy Strides, Pandas vs. Polars, PyTorch Autograd, FastAPI/ONNX/vLLM & Micro-batching) | Days 25–28 |
 | **Module 09** | FAANG Interview Readiness (Python DSA Templates, Internals Traps, Backend LLD & AI/ML System Design) | Days 29–30 |
+
+---
+
+## DSA Practice Progress
+
+| Date (IST) | Problem | Category | Difficulty | Brute-Force (Time / Space) | Optimal (Time / Space) | Solution & Tests |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| 2026-12-30 | LeetCode 42 — Trapping Rain Water | Arrays / Two Pointers | Hard | `O(n²)` / `O(1)` | `O(n)` / `O(1)` | [`trapping_rain_water.py`](dsa/arrays/trapping_rain_water.py) · [`test_trapping_rain_water.py`](dsa/arrays/test_trapping_rain_water.py) |
