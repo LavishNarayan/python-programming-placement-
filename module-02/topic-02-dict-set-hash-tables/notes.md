@@ -1,329 +1,208 @@
-# Day 5 (Topic 02) — `dict` & `set` Internals: Compact Hash Tables, Open Addressing & Hash Collisions
+# Day 5 — dict & set Compact Hash Tables, Open Addressing & Collisions
 
 ## 1. CPython & Memory Mental Model
 
-### Pre-3.6 Sparse Tables vs. CPython 3.6+ Compact `dict` (`dk_indices` + `dk_entries`)
+Python's `dict` and `set` are the load-bearing hash tables behind almost everything in CPython—module namespaces, object `__dict__`s, keyword argument dispatch, caches, and ML vocabulary maps. Understanding their exact C layout turns them from "magic O(1) boxes" into predictable systems primitives.
 
-Before Python 3.6, `dict` allocated a single sparse array of $2^k$ `PyDictKeyEntry` structs (`24 bytes` each on 64-bit platforms: `8B` cached hash + `8B` `PyObject *me_key` + `8B` `PyObject *me_value`). At least $1/3$ of those 24-byte slots sat completely empty, scattering active entries across cache lines and iterating in arbitrary hash-slot order.
+### Pre-3.6 Sparse Table vs. Python 3.6+ Compact `dict`
 
-Starting in **CPython 3.6** (designed by Raymond Hettinger and made a **Python language guarantee in 3.7**, PEP 468), `PyDictKeysObject` (`Objects/dictobject.c`) splits storage into two tightly coordinated arrays:
+Before Python 3.6, `dict` stored a single sparse array of 24-byte `PyDictEntry` structs (`hash`, `key`, `value`). At a 2/3 maximum load factor, at least one-third of all 24-byte slots sat empty, and iteration order depended on hash values.
 
-1. **`dk_indices` — Sparse Hash-Index Array (length $2^k$, minimum $8$)**:
-   - Stores narrow **signed integers** pointing to positions inside `dk_entries`, scaling element width dynamically with table capacity:
-     - `int8_t` (`1 byte` per slot) when $2^k \le 128$
-     - `int16_t` (`2 bytes` per slot) when $2^k \le 32{,}768$
-     - `int32_t` (`4 bytes` per slot) when $2^k \le 2^{31}$
-     - `int64_t` (`8 bytes` per slot) above $2^{31}$
-   - Reserves negative sentinel values for non-active buckets:
-     - `DKIX_EMPTY (-1)`: Virgin slot — **immediately terminates** an unsuccessful lookup probe chain.
-     - `DKIX_DUMMY (-2)`: **Tombstone** written by `del d[k]` / `d.pop(k)` — tells lookups *"keep probing past this deleted bucket"* while allowing future insertions to recycle the slot.
-2. **`dk_entries` — Dense Insertion-Ordered Entry Array (capacity $\lfloor \frac{2}{3} \cdot 2^k \rfloor$)**:
-   - Appends every newly inserted `(me_hash, me_key, me_value)` triple sequentially at `dk_nentries`.
-   - In **Python 3.11+**, all-`str` dictionaries use specialized `PyDictUnicodeEntry` records (`16 bytes`: `me_key`, `me_value` only), omitting `me_hash` because `PyASCIIObject` already caches its SipHash digest inside the string header! Instance attribute dicts also share key tables across instances (**PEP 412 split-table dicts**).
+Python 3.6 introduced **compact dicts** (refined in Python 3.11/3.12 with `dk_kind` specializations), splitting the hash table into two arrays:
 
-```text
-Insertion sequence: d["host"] = "db-1"; d["port"] = 5432; d["tls"] = True
+1. **`dk_indices` (sparse hash index table)**: power-of-2 length, holding signed integers of the smallest width that fits `dk_entries` (`int8_t` for size <= 128, `int16_t` for <= 32,768, `int32_t`, or `int64_t`). Each slot contains:
+   - `DKIX_EMPTY = -1` (never occupied along this chain)
+   - `DKIX_DUMMY = -2` (tombstone left behind by deletion)
+   - `>= 0` (dense index into `dk_entries`)
+2. **`dk_entries` (dense insertion-ordered entries array)**: appended to strictly in insertion order.
+   - `DICT_KEYS_GENERAL` (24 bytes/entry): `me_hash` (8B) + `me_key` (8B) + `me_value` (8B).
+   - `DICT_KEYS_UNICODE` (16 bytes/entry, Python 3.11+): `me_key` (8B) + `me_value` (8B), skipping `me_hash` because `PyASCIIObject` already caches its hash!
+   - `DICT_KEYS_SPLIT` (PEP 412 key-sharing dicts): class instances share a single key table while storing only instance values in `ma_values` (inlined directly on the object in Python 3.11+).
 
-dk_indices (sparse 8 x int8_t hash table; -1 = DKIX_EMPTY, -2 = DKIX_DUMMY):
-+----+----+----+----+----+----+----+----+
-| -1 |  1 | -1 |  0 | -1 | -1 |  2 | -1 |
-+----+----+----+----+----+----+----+----+
-        |         |              |
-        |         +----+         +-----------------+
-        v              v                           v
-dk_entries (dense array appended in exact insertion order, length = 5):
-+-----+----------+----------+----------+
-| idx | me_hash  | me_key   | me_value |
-+-----+----------+----------+----------+
-|  0  | 0x91a... | "host"   | "db-1"   |
-|  1  | 0x4f1... | "port"   | 5432     |
-|  2  | 0xc7e... | "tls"    | True     |
-|  3  |   ---    |  NULL    |  NULL    |  (unused capacity)
-|  4  |   ---    |  NULL    |  NULL    |  (unused capacity)
-+-----+----------+----------+----------+
+```
+Logical mapping: {"b": 20, "a": 10} (capacity = 8, 1-byte indices)
+
+dk_indices (8 bytes total):  [-1,  1, -1, -2, -1,  0, -1, -1]
+                                   ^       ^       ^
+                             index 1   tombstone  index 0
+
+dk_entries (insertion order): [0: ("b", 20), 1: ("a", 10)]
 ```
 
-**Why this layout wins in production:**
-- **20%–25% smaller memory footprint**: Empty hash buckets cost `1–2 bytes` in `dk_indices` instead of `24 bytes`.
-- **Sequential CPU cache locality**: Iterating `d.keys()`, `d.values()`, or `d.items()` scans `dk_entries[0 .. dk_nentries - 1]` linearly in L1/L2 cache (skipping `me_value == NULL` holes left by deletions) and **guarantees insertion-order preservation**.
+### Open Addressing, Perturbation Probing & Tombstones
 
----
+CPython does **not** use separate chaining (linked lists per bucket). Both `dict` and `set` use **open addressing**: all elements reside directly inside the flat table.
 
-### Open Addressing & Perturbation Probing
-
-Unlike Java's `HashMap` or C++ `std::unordered_map` (separate chaining with heap-allocated linked nodes), CPython `dict` and `set` use **open addressing**: all probe candidates reside inside the contiguous `dk_indices` (or `setentry`) array with zero per-entry node allocations.
-
-Why CPython rejects naive linear probing (`i = (i + 1) & mask`):
-- In CPython, small and medium integers hash to themselves (`hash(42) == 42`), and default `object.__hash__` hashes shifted memory addresses. If keys share low-order bits, naive linear probing causes **primary clustering**, turning $O(1)$ lookups into long contiguous probe runs.
-
-Instead, CPython probes table size $2^k$ (`mask = (1 << k) - 1`) using a full-period affine recurrence mixed with all 64 bits of the hash via `perturb`:
+When a hash collision occurs, `dict` computes the next probe slot using **perturbation probing** (treating `perturb` as an unsigned integer so right shifts are logical, never arithmetic):
 
 ```python
 PERTURB_SHIFT = 5
-mask = table_size - 1
-i = h & mask
-perturb = h & 0xFFFF_FFFF_FFFF_FFFF  # unsigned size_t in C
+MASK64 = (1 << 64) - 1
 
-while slot_requires_continue(i):
+perturb = raw_hash & MASK64
+slot = perturb & (capacity - 1)
+while slot_occupied:
     perturb >>= PERTURB_SHIFT
-    i = (i * 5 + 1 + perturb) & mask
+    slot = (slot * 5 + perturb + 1) & (capacity - 1)
 ```
 
-1. **High-bit avalanche (`perturb >>= 5`)**: Every collision shifts 5 fresh high-order bits of the 64-bit hash into the next index calculation. After $\lceil 64 / 5 \rceil = 13$ collisions, `perturb` reaches `0`, even if two distinct hashes had identical lower 32 bits.
-2. **Full-table coverage (`5 * i + 1 mod 2^k`)**: Once `perturb == 0`, $i \mapsto (5i + 1) \bmod 2^k$ is a linear congruential generator guaranteed by the Hull–Dobell theorem to visit **every single slot** in $0 \dots 2^k - 1$ before repeating.
-3. **`set` hybrid probing (`Objects/setobject.c`)**: Because `PySetObject` stores `(hash, key)` pairs directly in a single `setentry` array (`16 bytes` per slot, no separate `dk_indices`), `set` checks up to `LINEAR_PROBES = 9` adjacent entries in the **same 64-byte CPU cache line** before stepping via `perturb >>= 5`. Consequently, **`set` does NOT preserve insertion order**.
+Why this beats naive linear probing and plain LCG probing:
+- High-order hash bits are mixed into the probe sequence on every collision (via `perturb >>= 5`), defeating structured collisions such as aligned pointers or powers of two.
+- Once `perturb` drains to `0` (at most 13 iterations for 64-bit hashes), the recurrence becomes `slot = (5 * slot + 1) mod 2^k`. By the Hull-Dobell theorem, this full-period LCG visits **every single slot** in a power-of-2 table. (Note: while `perturb` is still non-zero, a perturbed step can momentarily collide with an earlier slot before the pure LCG phase takes over and finishes sweeping the table.)
 
----
+When deleting a key, CPython **cannot** reset the slot to `DKIX_EMPTY (-1)`: doing so would silently truncate probe chains for keys inserted later along the same collision path. Instead, it writes `DKIX_DUMMY (-2)` (a tombstone) into `dk_indices` and nulls out `me_key`/`me_value` in `dk_entries`. A subsequent lookup skips over `DKIX_DUMMY`, while a subsequent insert remembers the **first** `DKIX_DUMMY` it passed and reuses that index slot (while still appending the new entry to the end of `dk_entries` to preserve insertion order).
 
-### The $2/3$ Resize Load Factor & `DKIX_DUMMY` Tombstone Compaction
+### How `set` Differs From `dict`
 
-Open-addressed probe lengths grow sharply as load factor $\alpha$ approaches $1.0$ (expected unsuccessful probe count $\approx \frac{1}{1 - \alpha}$). CPython caps `dict` fill at **$\alpha \le 2/3$**:
+In CPython (`Objects/setobject.c`), `set` does **not** use the compact `dk_indices` + `dk_entries` split because sets do not guarantee insertion order. Instead, `set` stores a single flat open-addressing table of 16-byte `setentry` structs (`key`, `hash`) and uses **hybrid linear probing** (`LINEAR_PROBES = 9`): it checks up to 9 adjacent slots inside the same CPU cache line before falling back to perturbation probing. That gives `set` noticeably faster cache-local lookups on dense workloads.
 
-$$\text{USABLE\_FRACTION}(2^k) = \left\lfloor \frac{2 \cdot 2^k + 1}{3} \right\rfloor \quad \text{(e.g., } 8 \to 5,\; 16 \to 10,\; 32 \to 21,\; 64 \to 42\text{)}$$
+### Load Factor, Resizing & Hash Randomization
 
-- **What happens on `del d[k]`**:
-  - In `dk_indices`, the bucket is marked `DKIX_DUMMY (-2)` (never `DKIX_EMPTY`, which would sever probe chains for keys inserted later along the same collision path!).
-  - In `dk_entries[ix]`, `me_key` and `me_value` are `Py_DECREF`'d and set to `NULL`, **without** incrementing `dk_usable` and **without** shrinking the table in place.
-- **What happens when `dk_usable == 0` (`dictresize`)**:
-  - CPython selects the smallest power of two $2^{k'} \ge 8$ strictly greater than `3 * ma_used` (`ma_used` = live entries only).
-  - If few deletions occurred, capacity doubles ($2^k \to 2^{k+1}$). If a workload performed heavy churn (insert 1,000 keys, delete 900, insert more), `dictresize` **reclaims tombstones** and can keep the same capacity or even shrink!
-  - All surviving entries are copied densely into the new `dk_entries` in original insertion order and re-indexed into a fresh `dk_indices` **using their cached `me_hash` without re-calling `__hash__()`**, completely purging every `DKIX_DUMMY` tombstone.
-
----
-
-### Hash Flooding DoS Protection: Keyed SipHash-1-3 & `PYTHONHASHSEED`
-
-In unkeyed hash functions (Python < 3.3), an attacker could precompute 50,000 strings that all collided to the exact same hash value and submit them as HTTP query parameters or JSON object keys. Inserting $N$ colliding keys into an open-addressed hash table takes $1 + 2 + \dots + N = \Theta(N^2)$ probes—pegging a web worker CPU for minutes on a single tiny request (**Hash-DoS**).
-
-**CPython's defense (PEP 456):**
-- At interpreter startup, CPython initializes a secret 128-bit random seed from the OS CSPRNG and hashes `str`, `bytes`, and `datetime` values with **SipHash-1-3** (a cryptographic PRF family).
-- **Operational consequence**: `hash("user:42")` produces a **different** integer in every Python worker process!
-  - Never persist `hash(x)` to Postgres, Redis keys, Kafka partitioners, or content fingerprints across processes—use deterministic digests (`hashlib.sha256`, `hashlib.blake2b`, `zlib.crc32`) instead.
-  - Setting `PYTHONHASHSEED=0` (or a fixed integer `1..4294967295`) forces deterministic hashes for reproducible debugging, but **must never be set on untrusted internet-facing services**.
-
----
-
-### The `__hash__` / `__eq__` Algebraic Contract
-
-Every key stored in a `dict` or `set` must satisfy two invariants:
-
-1. **Equality Implies Equal Hash**:
-   $$\forall a, b:\quad (a == b) \implies (\operatorname{hash}(a) == \operatorname{hash}(b))$$
-   - During `d[query]`, CPython computes `h = hash(query)` and probes `dk_indices`. At each candidate entry `ep`, CPython checks:
-     1. `ep->me_key is query` (**pointer-identity fast path** — immediate hit without calling `__eq__`!).
-     2. `ep->me_hash == h` (cheap 64-bit C integer comparison — skips `__eq__` on mismatch!).
-     3. `ep->me_key == query` (full rich comparison `PyObject_RichCompareBool`).
-   - Notice the converse is **not** required: `hash(a) == hash(b)` with `a != b` is a routine **hash collision**, resolved cleanly by step 3 + perturbation probing.
-   - Violating the forward implication (`a == b` while `hash(a) != hash(b)`) routes `a` and `b` to completely different initial buckets, causing failed lookups (`b in {a}` returns `False`) and duplicate logical keys in the same `set`/`dict`!
-2. **Temporal Hash Stability (Immutability)**:
-   - While an object lives inside a `dict` or `set`, its `hash(obj)` and equality outcomes **must never mutate**. Mutating a field included in `__hash__` leaves the entry stranded at its old `dk_indices` bucket—unreachable by new hash probes AND impossible to remove via `s.remove(obj)`!
-
----
+- **Usable fraction**: `USABLE_FRACTION(n) = (n << 1) // 3` (2/3 max load factor). Keeping at least 1/3 of slots empty bounds average probe length to ~1.5 probes.
+- **Resizing**: When `dk_usable` reaches 0, `dict_resize` targets `minsize = ma_used * 3` rounded up to the next power of 2 (at least 8). If the table was bloated with tombstones rather than live keys, resizing compacts `dk_entries` and purges all `DKIX_DUMMY` slots—it can even stay the same size or shrink!
+- **Important gotcha**: Plain `del d[k]` **never** triggers a resize or frees table memory. Only growth (or explicit `.clear()` / rebuilding) reclaims capacity.
+- **SipHash & `PYTHONHASHSEED`**: To defeat HashDoS attacks against untrusted string keys, CPython hashes `str`, `bytes`, and `memoryview` with a per-process secret seed using **SipHash-1-3** (default since Python 3.11; SipHash-2-4 in 3.4–3.10). Note that `int` hashes to itself (except `-1` -> `-2`, because `-1` is CPython's C error sentinel).
 
 ## 2. Naive vs. Production-Grade Code
 
-### Aggregating & Deduplicating Normalized API Gateway Traffic
+### Pattern A: Order-Preserving Deduplication
 
 ```python
-from collections.abc import Iterable
+# Naive implementation: O(n^2) membership scan on a list
+def dedupe_naive(items: list[str]) -> list[str]:
+    out: list[str] = []
+    for item in items:
+        if item not in out:  # Linear scan every iteration!
+            out.append(item)
+    return out
+
+# Production-grade implementation: O(n) in C via compact dict
+def dedupe_prod(items: list[str]) -> list[str]:
+    return list(dict.fromkeys(items))
+```
+
+### Pattern B: Avoiding Eager Allocation With `setdefault()`
+
+```python
+# Naive implementation: constructs a new list (or runs expensive factory) EVERY iteration
+for user_id, event in events:
+    buckets.setdefault(user_id, []).append(event)
+
+# Production-grade implementation: zero wasted allocations on cache hits
+from collections import defaultdict
+
+buckets: defaultdict[str, list[str]] = defaultdict(list)
+for user_id, event in events:
+    buckets[user_id].append(event)
+```
+
+### Pattern C: Deletion Without Breaking Open-Addressing Chains
+
+```python
+# Naive implementation: setting deleted slot to EMPTY corrupts later probe chains!
+indices[slot] = EMPTY_SLOT  # BUG: keys hashed past this slot become unreachable
+
+# Production-grade implementation: mark slot with tombstone; purge on resize
+indices[slot] = DUMMY_SLOT
+entries[entry_idx] = None  # Drop key/value references for immediate GC
+```
+
+### Pattern D: Canonical Immutable Keys
+
+```python
+# Naive implementation: dict key mutates after insertion -> permanently lost bucket
+class RequestKey:
+    def __init__(self, tenant: str, path: str) -> None:
+        self.tenant = tenant
+        self.path = path
+    def __hash__(self) -> int:
+        return hash((self.tenant, self.path))
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, RequestKey) and (self.tenant, self.path) == (other.tenant, other.path)
+
+# Production-grade implementation: frozen, slotted dataclass guarantees hash stability
 from dataclasses import dataclass
 
-
-# ❌ NAIVE IMPLEMENTATION:
-# 1) Linear scan over a list of seen keys -> O(N * U) = O(N^2) worst-case CPU!
-# 2) Repeatedly allocates lowercased tuples on every inner-loop comparison.
-def count_routes_naive(
-    events: Iterable[tuple[str, str]],
-) -> list[tuple[tuple[str, str], int]]:
-    counts: list[tuple[tuple[str, str], int]] = []
-    for method, path in events:
-        target = (method.lower(), path.lower())
-        for idx, (existing_key, total) in enumerate(counts):
-            if existing_key == target:
-                counts[idx] = (existing_key, total + 1)
-                break
-        else:
-            counts.append((target, 1))
-    return counts
-
-
-# ✅ PRODUCTION-GRADE IMPLEMENTATION:
-# 1) Immutable, slotted value object normalizes once on construction (or via consistent
-#    __hash__ / __eq__) -> O(1) average bucket lookup, O(N) total time!
-# 2) Compact dict preserves first-seen route insertion order automatically.
 @dataclass(frozen=True, slots=True)
-class RouteKey:
-    method: str
+class RequestKey:
+    tenant: str
     path: str
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "method", self.method.strip().upper())
-        object.__setattr__(self, "path", self.path.strip().lower())
-
-
-def count_routes_production(
-    events: Iterable[tuple[str, str]],
-) -> dict[RouteKey, int]:
-    counts: dict[RouteKey, int] = {}
-    for method, path in events:
-        key = RouteKey(method, path)
-        counts[key] = counts.get(key, 0) + 1
-    return counts
 ```
-
-And for **order-preserving $O(N)$ deduplication** of any hashable stream in Python 3.7+:
-
-```python
-# Preserves exact first-seen items and insertion order in C-speed O(N) average time:
-unique_items = list(dict.fromkeys(items))
-```
-
----
 
 ## 3. Time, Space & GIL Impact
 
-### Asymptotic Complexity Summary
+| Structure | Lookup (avg / worst) | Insert (avg / worst) | Delete (avg / worst) | Order | Approx. Empty Size (64-bit, Py 3.12) |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `dict` | O(1) / O(n) | O(1) amort. / O(n) | O(1) / O(n) | Insertion | 64 B (`{}`) -> 224 B at 5 keys |
+| `set` | O(1) / O(n) | O(1) amort. / O(n) | O(1) / O(n) | Arbitrary | 216 B (`set()`) -> 728 B at 5 keys |
+| `list` | O(n) / O(n) | O(1) amort. tail | O(n) / O(n) | Positional | 56 B (`[]`) |
 
-| Operation | `dict` / `set` (Average) | `dict` / `set` (Worst Case*) | `list` / `tuple` Equivalent |
-| :--- | :--- | :--- | :--- |
-| Membership (`x in c`) | $O(1)$ | $O(N)$ | $O(N)$ linear scan |
-| Lookup / Insert / Update | $O(1)$ amortized | $O(N)$ | $O(1)$ by index / $O(N)$ by key |
-| Delete (`del d[k]`, `s.discard(x)`) | $O(1)$ (writes tombstone) | $O(N)$ | $O(N)$ element shift |
-| Iteration (`for x in c`) | $O(N)$ (`dict`: `dk_entries`; `set`: `table` capacity) | $O(\text{capacity})$ after mass deletes without resize | $O(N)$ |
-| Set Algebra (`a & b`, `a - b`) | $O(\min(\|a\|, \|b\|))$ / $O(\|a\|)$ | $O(\|a\| \cdot \|b\|)$ | $O(\|a\| \cdot \|b\|)$ nested loops |
+### Worst-Case Complexity & Tail Latency
+- **Collision chains**: If `k` keys collide to the same hash, inserting them sequentially degrades from O(k) to **O(k²)**—enough to stall an `asyncio` event loop or trigger API timeouts with just a few thousand crafted keys.
+- **Resize spikes**: Amortized O(1) hides p99.9 latency spikes. Resizing a 10-million-key dict rehashes all live entries synchronously inside a single C call, pausing the entire thread (and holding the GIL!) for hundreds of milliseconds.
 
-*\*Worst-case $O(N)$ per lookup requires $O(N)$ colliding hashes—prevented on `str`/`bytes` by keyed SipHash-1-3, though still theoretically triggerable with crafted custom `__hash__` or pathological integer sequences congruent modulo $2^k$.*
+### Memory Overhead
+- Compact `dict` saves ~20–25% memory versus pre-3.6 dicts, and `DICT_KEYS_UNICODE` saves another 8 bytes/entry on string-keyed dicts (JSON payloads, kwargs, registries).
+- Still, a Python `dict` consumes ~3×–5× more memory than a flat tuple, `dataclass(slots=True)`, or NumPy structured array. Storing 10M rows as `list[dict[str, float]]` easily burns gigabytes compared to columnar buffers (Polars/Arrow/NumPy).
 
-### Space & Resize Profile (64-bit CPython 3.12)
-
-- Empty `{}`: `64 bytes` (points to static immutable `Py_EMPTY_KEYS`).
-- First insertion (`1..5` keys): `224–232 bytes` (`PyDictObject` header + `PyDictKeysObject` + `8 x 1B` `dk_indices` + `5` entries).
-- Step-function growth occurs only when crossing $\lfloor \frac{2}{3} \cdot 2^k \rfloor$ (`5 -> 6`, `10 -> 11`, `21 -> 22`, `42 -> 43`, `85 -> 86`, ...).
-- **Pre-sizing tip**: `dict.fromkeys(known_keys)` sizes the hash table in one C allocation up front rather than resizing repeatedly from `8 -> 16 -> 32 -> ...`.
-
-### GIL & Concurrency Behavior
-
-- **Built-in primitive keys (`str`, `int`)**: A single C-level `d[k] = v` executes inside C without Python bytecode suspension if `k`'s `__hash__` and `__eq__` are pure C routines.
-- **Custom Python keys release the GIL illusion**: Whenever `lookdict` invokes a user-defined Python `__hash__` or `__eq__`, the PVM evaluates Python bytecode and **can switch threads mid-lookup**! If another thread mutates or resizes `d` while `lookdict` is suspended inside `__eq__`, lookup state is invalidated (CPython restarts or raises `RuntimeError`).
-- **Compound operations (`d[k] = d.get(k, 0) + 1`) are NEVER atomic**: `LOAD_METHOD get` -> `CALL` -> `BINARY_OP (+)` -> `STORE_SUBSCR` spans multiple bytecode instructions; concurrent threads will lose increments without a `threading.Lock`.
-- **Free-threaded Python (PEP 703, `--disable-gil`)**: Per-dict critical sections prevent C-level memory corruption/segfaults, but application-level invariants (check-then-act, multi-key updates, safe iteration) still require explicit synchronization (`threading.Lock` or immutable copy-on-write snapshots).
-
----
+### GIL & Concurrency Impact
+- Operations on built-in keys (`str`, `int`, `tuple[str, int]`) execute purely in C while holding the GIL, making single bytecode operations like `d[k] = v` effectively atomic under Python 3.12's GIL (though compound check-then-set patterns like `if k not in d: d[k] = compute()` are **not** atomic!).
+- **Custom `__hash__` and `__eq__` execute arbitrary Python bytecode**, which can release the GIL at eval-breaker boundaries. Another thread can mutate the dict mid-lookup, leading to subtle corruption or `RuntimeError: dictionary changed size during iteration`.
+- Under `asyncio`, any dict operation itself never yields, so an accidental O(n²) collision loop or massive resize blocks every concurrent coroutine on that event loop.
 
 ## 4. Production Backend & AI/ML Use Cases
 
-1. **Backend — API Gateway Idempotency & Webhook Deduplication**:
-   - Payment, order, and webhook ingestion endpoints normalize `(method, path, client_id)` or `Idempotency-Key` headers into immutable value objects stored in an in-memory LRU/TTL `dict` (single-node fast filter) backed by Redis `SET key val NX EX ttl`, dropping duplicate retries in $O(1)$ before hitting Postgres.
-2. **Backend — Eliminating ORM N+1 Queries via Hash-Join Hydration**:
-   - Instead of executing `SELECT * FROM users WHERE id = ?` inside a `for order in orders:` loop ($N$ round-trips) or scanning a fetched `users` list ($O(N \cdot M)$), batch-fetch once and index `users_by_id = {u.id: u for u in users}` for $O(N + M)$ in-memory enrichment.
-3. **AI/ML — Tokenizer Vocabulary & BPE Merge Rank Tables**:
-   - LLM tokenizers (tiktoken / SentencePiece equivalents) map `(left_token_id, right_token_id)` byte-pair tuples in a `dict[tuple[int, int], int]` merge-rank hash table, performing millions of $O(1)$ pair lookups per second during prompt encoding.
-4. **AI/ML — Streaming Training Corpus & RAG Chunk Exact Deduplication**:
-   - Pre-training and RAG ingestion pipelines hash normalized document chunks (`hashlib.blake2b(text.encode(), digest_size=16).digest()`) into a `set[bytes]` (or `dict.fromkeys` when preserving deterministic document ordering across shards), filtering duplicate boilerplate in $O(1)$ per chunk without storing multi-kilobyte raw texts twice.
+### Backend Engineering (70%)
+- **FastAPI / API Gateway Rate Limiters & Idempotency Caches**: Long-lived in-memory dicts that absorb high insert/delete churn retain peak `dk_indices`/`dk_entries` capacity and accumulate tombstones. Pair TTL eviction with bounded capacity (`collections.OrderedDict` LRU) or move shared state to Redis (`SET key val NX EX ttl`).
+- **SQLAlchemy Identity Map**: The ORM `Session` tracks loaded objects in a dict keyed by `(mapper, primary_key)` to guarantee one Python instance per database row within a unit of work.
+- **HashDoS Hardening**: Keep `PYTHONHASHSEED=random` (default) in production containers/Dockerfiles; cap JSON object key counts and array sizes at the API edge (FastAPI/Pydantic) because `int` hashes to itself and custom integer-keyed dicts remain vulnerable to attacker-chosen collisions (e.g., powers of 2 / multiples of table size).
+- **Celery / ARQ Task Deduplication**: Deduplicate fan-out job IDs using `dict.fromkeys` in-memory before bulk-dispatching to Redis/broker queues.
 
----
+### AI & ML Infrastructure (30%)
+- **vLLM PagedAttention Prefix Caching**: Content-addressed KV-cache block tables map immutable token-block hashes (`tuple[int, ...]` or SHA-256 prefix digests) to physical GPU block IDs in O(1) dicts—collisions or uncompacted tombstones directly inflate host RAM overhead.
+- **Tokenizers & Vocabulary Lookups**: Mapping `token: str -> token_id: int` relies heavily on `DICT_KEYS_UNICODE` in pure Python prototypes; production serving swaps hot paths to Rust/C++ hash maps (e.g., HuggingFace `tokenizers`, `tiktoken`) to release the GIL and cut memory.
+- **Feature Hashing ("The Hashing Trick")**: High-cardinality categorical features in recommender systems (PyTorch/ONNX serving) map strings into fixed power-of-2 embedding tables via `hash(feature) & (B - 1)`. Monitoring collision rate and max bucket depth—just like `detect_hash_collision_risk` in the checkpoint—is essential for controlling model accuracy degradation.
+- **Dataset Exact Deduplication**: Streaming deduplication over millions of documents uses bounded Bloom filters or partitioned SHA-256 hash sets rather than keeping raw document strings in a single process-wide `set`.
 
 ## 5. FAANG Interview Traps
 
-### Trap 1: `{1: 'a', True: 'b', 1.0: 'c'}` Collapses to `{1: 'c'}`!
-
-```python
-d = {1: "a", True: "b", 1.0: "c"}
-assert d == {1: "c"}
-assert len(d) == 1
-assert type(next(iter(d))) is int  # Key remains `1` (int), value becomes `"c"`!
-```
-
-- **Why**: In Python, `bool` subclasses `int`, and numeric types unify hashing across mathematical value (`1 == True == 1.0` and `hash(1) == hash(True) == hash(1.0) == 1`).
-- **Key-retention rule**: When `d[new_key] = new_val` finds an existing entry `ep` with `ep.me_key == new_key`, CPython **keeps the original `ep.me_key` object (`1`)** and **replaces only `ep.me_value`** (`'a'` -> `'b'` -> `'c'`). Thus `{True: 'x', 1: 'y'}` yields `{True: 'y'}`!
-- *Bonus CPython trivia*: In C, `-1` is the error return sentinel of `tp_hash`, so CPython remaps `-1` to `-2`: `hash(-1) == hash(-2) == -2`!
-
-### Trap 2: Defining `__eq__` Silently Disables `__hash__` (`__hash__ = None`)
-
-```python
-class Endpoint:
-    def __init__(self, path: str) -> None:
-        self.path = path
-
-    def __eq__(self, other: object) -> bool:
-        return isinstance(other, Endpoint) and self.path == other.path
-
-
-# Endpoint.__hash__ is automatically set to None!
-# {Endpoint("/health")} -> TypeError: unhashable type: 'Endpoint'
-```
-
-- **Why**: Inheriting `object.__hash__` (pointer identity) alongside value-based `__eq__` would break `a == b => hash(a) == hash(b)` for two distinct instances `Endpoint("/health") == Endpoint("/health")`. CPython therefore sets `cls.__hash__ = None` whenever `__eq__` is defined without `__hash__` (including default mutable `@dataclass`!).
-- **Fix**: Make the type genuinely immutable (`@dataclass(frozen=True, slots=True)` or read-only properties) and implement `__hash__` over the exact same normalized fields used in `__eq__`.
-
-### Trap 3: Mutating a `dict` or `set` During Iteration
-
-```python
-sessions = {"s1": 0, "s2": 15, "s3": 0}
-
-# ❌ Raises: RuntimeError: dictionary changed size during iteration
-for sid, active in sessions.items():
-    if active == 0:
-        del sessions[sid]
-
-# ✅ Fix A (in-place deletion): iterate over an eager key snapshot
-for sid in [k for k, active in sessions.items() if active == 0]:
-    del sessions[sid]
-
-# ✅ Fix B (functional rebuild, fastest when dropping many keys):
-sessions = {sid: active for sid, active in sessions.items() if active > 0}
-```
-
-### Trap 4: Eager Default Evaluation in `dict.setdefault(k, expensive())`
-
-```python
-# ❌ BUG: `compile_schema(name)` executes on EVERY call — even on 99.9% cache hits!
-schema = schema_cache.setdefault(name, compile_schema(name))
-
-# ✅ Fix A: Lazy conditional branch (evaluates factory ONLY on cache miss)
-if (schema := schema_cache.get(name)) is None:
-    schema = compile_schema(name)
-    schema_cache[name] = schema
-
-# ✅ Fix B: `collections.defaultdict(list)` for zero-arg container factories
-```
-
----
+1. **Key Preservation on Equality Match (`True == 1 == 1.0`)**:
+   `{True: "a", 1: "b", 1.0: "c"}` evaluates to **`{True: "c"}`** (length 1). CPython **keeps the first key object** and **overwrites only the value**. All three compare equal and share `hash == 1`.
+2. **`float('nan')` Identity vs. Equality**:
+   CPython checks pointer identity (`a is b`) **before** calling `__eq__`. Thus `nan = float('nan'); d = {nan: 1}` returns `1` for `d[nan]`, yet raises `KeyError` for `d[float('nan')]`! Putting two distinct `float('nan')` objects in a `set` yields length `2`.
+3. **`hash(-1) == -2`**:
+   `-1` is CPython's C-level error return sentinel for `PyObject_Hash`, so `hash(-1)` is silently remapped to `-2`. Also watch out for signed right shifts in custom probing code: in Python, `-1 >> 5 == -1` forever unless you mask `perturb` to unsigned 64-bit (`& 0xFFFFFFFFFFFFFFFF`).
+4. **Overriding `__eq__` Without `__hash__`**:
+   Defining `__eq__` on a class automatically sets `__hash__ = None`, making instances unhashable (`TypeError: unhashable type`). Restore hashability only if equality fields are immutable (`@dataclass(frozen=True)`).
+5. **Mutating Size During Iteration**:
+   Adding or deleting keys inside `for k in d:` raises `RuntimeError: dictionary changed size during iteration`. Updating an **existing** key's value *is* allowed because table structure and size do not change.
+6. **Deletion Does Not Shrink Memory**:
+   Inserting 5M keys and deleting 4.99M leaves the huge underlying hash table allocated in RAM. Reassign or rebuild (`d = dict(d)`) to reclaim memory.
+7. **`dict.fromkeys(keys, [])` Aliasing Bug**:
+   All keys share the **exact same list instance**. Always use a dict comprehension `{k: [] for k in keys}` for mutable defaults.
+8. **`int` Hash Collisions Bypass `PYTHONHASHSEED`**:
+   `PYTHONHASHSEED` randomizes `str`/`bytes` via SipHash, **not** `int`. Attackers submitting crafted integer IDs (like `k * 2^p`) can still induce worst-case collision behavior in unguarded dicts keyed by raw integers.
 
 ## 6. Checkpoint Challenge
 
-Implement `RequestFingerprint` and `dedupe_requests(requests)` in [`checkpoint.py`](checkpoint.py) using only the Python 3.12+ standard library:
+Implement the pure-Python 3.12+ open-addressing hash table and collision diagnostics module in `checkpoint.py` matching the exact signatures in `solution.py`:
 
-```python
-class RequestFingerprint:
-    method: str
-    path: str
-    client_id: str
-    ...
+1. **Constants & Data Models**:
+   - `DEFAULT_MIN_CAPACITY = 8`, `PERTURB_SHIFT = 5`, `EMPTY_SLOT = -1`, `DUMMY_SLOT = -2`
+   - `HashTableStats` (frozen slotted dataclass): `size`, `tombstones`, `capacity`, `entries_length`, `load_factor`, `live_load_factor`, `total_probes`, `total_resizes`
+   - `CollisionReport` (frozen slotted dataclass): `total_keys`, `unique_keys`, `distinct_hashes`, `bucket_count`, `max_bucket_depth`, `collision_count`, `collision_rate`, `is_high_risk`
+2. **`CompactHashMap[K, V]`**:
+   - Compact split layout (`_indices: list[int]` + insertion-ordered `_entries: list[_Entry[K, V] | None]`) mirroring CPython 3.6+ dicts.
+   - Unsigned 64-bit perturbation probing (`perturb >>= PERTURB_SHIFT; slot = (slot * 5 + perturb + 1) & mask`) so negative hashes (including `-1`) never loop infinitely.
+   - Identity-first equality matching (`entry.key is key or entry.key == key`) and key preservation on overwrite (`True`/`1`/`1.0`, `float('nan')`).
+   - Tombstone-safe `delete()` setting `DUMMY_SLOT` in `_indices` and `None` in `_entries`; reusing `DUMMY_SLOT` on insert while preserving insertion order at the tail of `_entries`.
+   - Automatic resizing when load factor would exceed `2/3` or `len(_entries) >= capacity`, targeting `max(min_capacity, next_pow2(max(1, size * 3)))`, plus explicit `compact()`.
+   - Fail-fast `items()`, `keys()`, and `values()` iterators raising `RuntimeError` if size changes (or table compacts) mid-iteration, while permitting in-place value updates.
+   - Full mapping helpers (`__getitem__`, `__setitem__`, `__delitem__`, `__contains__`, `__len__`, `__iter__`, `get`, `set`, `delete`, `compact`, `stats`).
+   - `total_probes` counts open-addressing probe steps across user lookups, inserts, and deletes (not rehash rebuilding), enabling exact verification of O(1) vs O(n²) collision behavior.
+3. **`detect_hash_collision_risk(keys, *, hash_fn=None, bucket_count=None) -> CollisionReport`**:
+   - Deduplicates keys preserving equality semantics, resolves power-of-2 `bucket_count` using the 2/3 load-factor rule when omitted (validating positive power of 2 when supplied), computes `distinct_hashes`, `max_bucket_depth`, `collision_count`, `collision_rate`, and `is_high_risk` (`max_bucket_depth >= 8` or `(unique_keys >= 16 and collision_rate > 0.5)`).
+4. **`dedupe_preserve_order(items, *, key=None) -> list[T]`**:
+   - O(n) order-preserving deduplication keeping the **first** occurrence. Uses `dict.fromkeys` fast path when `key is None`; supports unhashable items when a hashable `key` projection is provided.
 
-
-def dedupe_requests(
-    requests: Iterable[RequestFingerprint],
-) -> list[RequestFingerprint]:
-```
-
-### Specification
-
-1. **`RequestFingerprint(method: str, path: str, client_id: str)`**:
-   - **Attributes**: Expose `method`, `path`, and `client_id` as read-only `str` attributes preserving the exact strings passed at construction time (e.g., `RequestFingerprint("Post", "/V1/Infer", "Client-A").path == "/V1/Infer"`).
-   - **Immutability**: Any attempt to reassign or delete an attribute after construction (e.g., `fp.method = "GET"` or `del fp.path`) must raise `dataclasses.FrozenInstanceError` or `AttributeError`.
-   - **Case-Insensitive Value Equality (`__eq__`)**:
-     - Two `RequestFingerprint` instances are equal if and only if their `method`, `path`, and `client_id` match **case-insensitively** (e.g., using `.casefold()` or `.lower()`).
-     - Comparing against a non-`RequestFingerprint` object must return `NotImplemented` (so `fp == "GET /v1"` evaluates cleanly to `False`).
-   - **Hash Contract (`__hash__`)**:
-     - Must be usable as a `dict` key and `set` member, satisfying `fp1 == fp2 => hash(fp1) == hash(fp2)` across all case variations.
-2. **`dedupe_requests(requests: Iterable[RequestFingerprint]) -> list[RequestFingerprint]`**:
-   - Accept any `Iterable[RequestFingerprint]` (including lazy generators/iterators).
-   - Deduplicate requests according to `RequestFingerprint` equality in **$O(N)$ average time** (must easily process `50,000` items well under `1.0s`).
-   - Preserve **first-seen order** and retain the **exact first-seen `RequestFingerprint` instance** for each equivalence group (so later case-variant duplicates are dropped while the first occurrence's original casing/object identity is kept).
-
-Run the verification suite locally with:
-
-```bash
-pytest module-02/topic-02-dict-set-hash-tables/test_checkpoint.py
-```
+Run `pytest test_solution.py` against your completed logic (or verify the reference `solution.py`) to confirm all invariants, edge cases, and collision tests pass.

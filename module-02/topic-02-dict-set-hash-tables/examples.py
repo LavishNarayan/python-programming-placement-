@@ -1,227 +1,278 @@
-"""Module 02, Topic 02 runnable demonstrations:
-`dict` & `set` Compact Hash Tables, Open Addressing & Hash Collisions.
-"""
+"""Day 5 runnable examples: dict & set compact hash tables, probing, and collisions."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections import defaultdict
 import sys
 import time
 
 
-@dataclass(frozen=True, slots=True)
-class RouteKey:
-    """Immutable, hashable composite route key with normalized method and path."""
+# ---------------------------------------------------------------------------
+# 1. Deduplication: O(n^2) list scan vs O(n) compact dict.fromkeys
+# ---------------------------------------------------------------------------
 
-    method: str
-    path: str
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "method", self.method.strip().upper())
-        object.__setattr__(self, "path", self.path.strip().lower())
-
-
-def demo_compact_dict_resize_growth() -> None:
-    print("=== 1. CPython Compact dict Memory Growth & 2/3 Resize Thresholds ===")
-
-    d: dict[int, int] = {}
-    empty_bytes = sys.getsizeof(d)
-    prev_bytes = empty_bytes
-    resize_events: list[tuple[int, int, int]] = []
-
-    for i in range(1, 65):
-        d[i] = i
-        curr_bytes = sys.getsizeof(d)
-        if curr_bytes != prev_bytes:
-            resize_events.append((i, prev_bytes, curr_bytes))
-            prev_bytes = curr_bytes
-
-    for inserted_count, old_size, new_size in resize_events:
-        print(
-            f"  Key #{inserted_count:02d} inserted -> sys.getsizeof grew "
-            f"{old_size:4d} B -> {new_size:4d} B"
-        )
-
-    # CPython compact dict capacities: 0 -> 8 (usable 5) -> 16 (usable 10)
-    # -> 32 (usable 21) -> 64 (usable 42) -> 128 (usable 85).
-    # Resizes occur upon inserting key #1, #6, #11, #22, and #43.
-    trigger_counts = [event[0] for event in resize_events]
-    assert trigger_counts == [1, 6, 11, 22, 43], f"Unexpected resize steps: {trigger_counts}"
-
-    # Deleting entries leaves DKIX_DUMMY tombstones without shrinking in place,
-    # while strict insertion order of surviving keys is preserved.
-    size_before_deletes = sys.getsizeof(d)
-    for k in range(1, 50):
-        del d[k]
-    assert sys.getsizeof(d) == size_before_deletes
-    assert list(d.keys()) == list(range(50, 65))
-    print(
-        f"  Verified: empty={empty_bytes} B, resize triggers={trigger_counts}, "
-        f"tombstone retention kept {size_before_deletes} B with insertion order intact.\n"
-    )
+# Naive implementation
+def dedupe_naive(items: list[str]) -> list[str]:
+    out: list[str] = []
+    for item in items:
+        if item not in out:
+            out.append(item)
+    return out
 
 
-def demo_numeric_boolean_key_collision() -> None:
-    print("=== 2. Numeric / Boolean Key Collision: {1: 'a', True: 'b', 1.0: 'c'} ===")
-
-    assert 1 == True == 1.0  # noqa: E712
-    assert hash(1) == hash(True) == hash(1.0) == 1
-
-    colliding = {1: "a", True: "b", 1.0: "c"}
-    only_key = next(iter(colliding.keys()))
-    assert len(colliding) == 1
-    assert colliding == {1: "c"}
-    assert only_key == 1 and type(only_key) is int
-    assert colliding[1] == colliding[True] == colliding[1.0] == "c"
-
-    # Reversing insertion order keeps `True` (bool) as the surviving key object!
-    bool_first = {True: "initial", 1: "overwritten"}
-    surviving_key = next(iter(bool_first.keys()))
-    assert type(surviving_key) is bool and bool_first[1] == "overwritten"
-
-    # CPython C-level tp_hash reserves -1 as error sentinel, remapping hash(-1) -> -2
-    assert hash(-1) == hash(-2) == -2
-    print(
-        f"  Verified: {{1: 'a', True: 'b', 1.0: 'c'}} -> {colliding!r} "
-        f"(key type={type(only_key).__name__}); hash(-1)==hash(-2)=={hash(-1)}.\n"
-    )
+# Production-grade implementation
+def dedupe_production(items: list[str]) -> list[str]:
+    return list(dict.fromkeys(items))
 
 
-def demo_naive_quadratic_vs_routekey_linear_aggregation() -> None:
-    print("=== 3. Naive O(N^2) List Scan vs. RouteKey O(N) Hash Aggregation ===")
-
-    # Generate 4,000 HTTP log events across 2,000 distinct routes with mixed casing
-    methods = ("get", "GET", "Post", "POST")
-    traffic: list[tuple[str, str]] = [
-        (methods[i % len(methods)], f"/v1/items/{i % 2_000}" if i % 2 == 0 else f"/V1/ITEMS/{i % 2_000}")
-        for i in range(4_000)
-    ]
-
-    # Naive implementation: O(N * U) linear scan over list of ((method, path), count)
-    def aggregate_routes_naive(
-        events: list[tuple[str, str]],
-    ) -> dict[tuple[str, str], int]:
-        buckets: list[tuple[tuple[str, str], int]] = []
-        for method, path in events:
-            norm = (method.strip().upper(), path.strip().lower())
-            for idx, (existing, count) in enumerate(buckets):
-                if existing == norm:
-                    buckets[idx] = (existing, count + 1)
-                    break
-            else:
-                buckets.append((norm, 1))
-        return dict(buckets)
-
-    # Production-grade implementation: O(N) single-pass compact-dict hash aggregation
-    def aggregate_routes_production(
-        events: list[tuple[str, str]],
-    ) -> dict[RouteKey, int]:
-        counts: dict[RouteKey, int] = {}
-        for method, path in events:
-            key = RouteKey(method, path)
-            counts[key] = counts.get(key, 0) + 1
-        return counts
-
+def demo_deduplication() -> None:
+    data = [f"user-{i % 1500}" for i in range(6000)]
     t0 = time.perf_counter()
-    naive_counts = aggregate_routes_naive(traffic)
-    naive_ms = (time.perf_counter() - t0) * 1000.0
+    naive_res = dedupe_naive(data)
+    naive_ms = (time.perf_counter() - t0) * 1000
 
     t1 = time.perf_counter()
-    prod_counts = aggregate_routes_production(traffic)
-    prod_ms = (time.perf_counter() - t1) * 1000.0
+    prod_res = dedupe_production(data)
+    prod_ms = (time.perf_counter() - t1) * 1000
 
-    assert len(prod_counts) == len(naive_counts) == 2_000
-    assert {(rk.method, rk.path): c for rk, c in prod_counts.items()} == naive_counts
-    assert all(c == 2 for c in prod_counts.values())
+    assert naive_res == prod_res
+    assert len(prod_res) == 1500
+    print(f"[1] Dedupe (6k items): naive={naive_ms:.2f}ms vs dict.fromkeys={prod_ms:.2f}ms")
+
+
+# ---------------------------------------------------------------------------
+# 2. Deletion in open addressing: broken EMPTY reset vs DUMMY tombstone
+# ---------------------------------------------------------------------------
+
+EMPTY = -1
+DUMMY = -2
+
+
+# Naive implementation (BUG: clearing deleted slot truncates probe chain)
+class NaiveLinearMap:
+    def __init__(self, capacity: int = 8) -> None:
+        self._keys: list[str | None] = [None] * capacity
+        self._vals: list[int] = [0] * capacity
+        self._slots: list[int] = [EMPTY] * capacity
+
+    def _hash(self, key: str) -> int:
+        # Force collisions for demonstration.
+        return 3
+
+    def put(self, key: str, value: int) -> None:
+        idx = self._hash(key) % len(self._slots)
+        while self._slots[idx] >= 0:
+            idx = (idx + 1) % len(self._slots)
+        self._keys[idx] = key
+        self._vals[idx] = value
+        self._slots[idx] = idx
+
+    def delete(self, key: str) -> None:
+        idx = self._hash(key) % len(self._slots)
+        while self._slots[idx] != EMPTY:
+            if self._keys[idx] == key:
+                self._keys[idx] = None
+                self._slots[idx] = EMPTY  # BUG!
+                return
+            idx = (idx + 1) % len(self._slots)
+
+    def get(self, key: str) -> int | None:
+        idx = self._hash(key) % len(self._slots)
+        while self._slots[idx] != EMPTY:
+            if self._keys[idx] == key:
+                return self._vals[idx]
+            idx = (idx + 1) % len(self._slots)
+        return None
+
+
+# Production-grade implementation (tombstones preserve the probe chain)
+class TombstoneLinearMap:
+    def __init__(self, capacity: int = 8) -> None:
+        self._keys: list[str | None] = [None] * capacity
+        self._vals: list[int] = [0] * capacity
+        self._slots: list[int] = [EMPTY] * capacity
+
+    def _hash(self, key: str) -> int:
+        return 3
+
+    def put(self, key: str, value: int) -> None:
+        idx = self._hash(key) % len(self._slots)
+        first_dummy = -1
+        while self._slots[idx] != EMPTY:
+            if self._slots[idx] == DUMMY and first_dummy == -1:
+                first_dummy = idx
+            elif self._keys[idx] == key:
+                self._vals[idx] = value
+                return
+            idx = (idx + 1) % len(self._slots)
+        target = first_dummy if first_dummy != -1 else idx
+        self._keys[target] = key
+        self._vals[target] = value
+        self._slots[target] = target
+
+    def delete(self, key: str) -> None:
+        idx = self._hash(key) % len(self._slots)
+        while self._slots[idx] != EMPTY:
+            if self._slots[idx] >= 0 and self._keys[idx] == key:
+                self._keys[idx] = None
+                self._slots[idx] = DUMMY
+                return
+            idx = (idx + 1) % len(self._slots)
+
+    def get(self, key: str) -> int | None:
+        idx = self._hash(key) % len(self._slots)
+        while self._slots[idx] != EMPTY:
+            if self._slots[idx] >= 0 and self._keys[idx] == key:
+                return self._vals[idx]
+            idx = (idx + 1) % len(self._slots)
+        return None
+
+
+def demo_tombstones() -> None:
+    naive = NaiveLinearMap()
+    naive.put("a", 1)
+    naive.put("b", 2)
+    naive.delete("a")
+    assert naive.get("b") is None  # Silently lost!
+
+    prod = TombstoneLinearMap()
+    prod.put("a", 1)
+    prod.put("b", 2)
+    prod.delete("a")
+    assert prod.get("b") == 2  # Probe chain intact!
+    print("[2] Tombstones: naive lost 'b' after deleting 'a'; tombstone map returned 2")
+
+
+# ---------------------------------------------------------------------------
+# 3. Memory retention after mass deletion vs compaction
+# ---------------------------------------------------------------------------
+
+def demo_memory_compaction() -> None:
+    cache = {f"k{i}": i for i in range(50_000)}
+    peak_bytes = sys.getsizeof(cache)
+    for i in range(49_990):
+        del cache[f"k{i}"]
+    after_delete_bytes = sys.getsizeof(cache)
+    compacted = dict(cache)
+    compacted_bytes = sys.getsizeof(compacted)
+
+    assert after_delete_bytes == peak_bytes
+    assert compacted_bytes < after_delete_bytes // 100
     print(
-        f"  Verified 2,000 unique routes across 4,000 requests: "
-        f"naive O(N^2)={naive_ms:.2f} ms vs RouteKey O(N)={prod_ms:.2f} ms.\n"
+        f"[3] Dict memory: peak={peak_bytes:,}B, after_delete={after_delete_bytes:,}B, "
+        f"compacted={compacted_bytes:,}B"
     )
 
 
-def demo_eq_unhashable_trap_and_immutable_fix() -> None:
-    print("=== 4. Defining __eq__ Disables __hash__ Trap & Immutable Fix ===")
+# ---------------------------------------------------------------------------
+# 4. setdefault() eager allocation trap vs defaultdict
+# ---------------------------------------------------------------------------
 
-    # Trap A: Defining __eq__ without __hash__ sets __hash__ = None
-    class UnhashableRoute:
-        def __init__(self, method: str, path: str) -> None:
-            self.method = method
-            self.path = path
+def demo_setdefault_trap() -> None:
+    calls_naive = 0
 
-        def __eq__(self, other: object) -> bool:
-            if not isinstance(other, UnhashableRoute):
-                return NotImplemented
-            return (
-                self.method.casefold() == other.method.casefold()
-                and self.path.casefold() == other.path.casefold()
-            )
+    def make_list_naive() -> list[int]:
+        nonlocal calls_naive
+        calls_naive += 1
+        return []
 
-    assert UnhashableRoute.__hash__ is None
-    caught_unhashable = False
-    try:
-        _ = {UnhashableRoute("GET", "/health")}
-    except TypeError as exc:
-        caught_unhashable = "unhashable type" in str(exc)
-    assert caught_unhashable
+    # Naive implementation: evaluates factory on every iteration, even hits
+    groups_naive: dict[str, list[int]] = {}
+    for k in ["a", "b", "a", "a", "b", "a"]:
+        groups_naive.setdefault(k, make_list_naive()).append(1)
 
-    # Trap B: Mutating a hash-participating attribute strands the entry in the wrong bucket!
-    class MutableBrokenRoute:
-        def __init__(self, path: str) -> None:
-            self.path = path
+    calls_prod = 0
 
-        def __eq__(self, other: object) -> bool:
-            return isinstance(other, MutableBrokenRoute) and self.path == other.path
+    def make_list_prod() -> list[int]:
+        nonlocal calls_prod
+        calls_prod += 1
+        return []
 
-        def __hash__(self) -> int:
-            return hash(self.path)
+    # Production-grade implementation: allocates only on misses
+    groups_prod: defaultdict[str, list[int]] = defaultdict(make_list_prod)
+    for k in ["a", "b", "a", "a", "b", "a"]:
+        groups_prod[k].append(1)
 
-    broken = MutableBrokenRoute("/v1/predict")
-    live_set = {broken}
-    assert broken in live_set
-    broken.path = "/v2/predict"  # Mutates hash while stored inside `live_set`!
-    assert broken not in live_set  # Probes new hash bucket -> misses stranded entry!
-    assert list(live_set) == [broken]  # Yet the object is still physically inside!
+    assert calls_naive == 6
+    assert calls_prod == 2
+    assert groups_naive == dict(groups_prod)
+    print(f"[4] Factory calls: setdefault={calls_naive} (wasted 4), defaultdict={calls_prod}")
 
-    # Production Fix: Immutable object whose __hash__ matches case-insensitive __eq__
-    class SafeImmutableRoute:
-        __slots__ = ("_method", "_path")
 
-        def __init__(self, method: str, path: str) -> None:
-            self._method = method
-            self._path = path
+# ---------------------------------------------------------------------------
+# 5. Subtle CPython hash/equality/aliasing traps
+# ---------------------------------------------------------------------------
 
-        @property
-        def method(self) -> str:
-            return self._method
+def demo_cpython_traps() -> None:
+    # Key preservation: True == 1 == 1.0, first key stays, value overwritten
+    tricky: dict[object, str] = {True: "first", 1: "second", 1.0: "third"}
+    assert len(tricky) == 1
+    only_key = next(iter(tricky))
+    assert only_key is True
+    assert tricky[1.0] == "third"
 
-        @property
-        def path(self) -> str:
-            return self._path
+    # hash(-1) remapped to -2 because -1 is CPython's C error sentinel
+    assert hash(-1) == -2
 
-        def _normalized(self) -> tuple[str, str]:
-            return (self._method.casefold(), self._path.casefold())
+    # NaN checks object identity (`is`) before `__eq__`
+    nan1 = float("nan")
+    nan2 = float("nan")
+    nan_map = {nan1: "present"}
+    assert nan_map[nan1] == "present"
+    assert nan2 not in nan_map
+    assert len({nan1, nan2}) == 2
 
-        def __eq__(self, other: object) -> bool:
-            if not isinstance(other, SafeImmutableRoute):
-                return NotImplemented
-            return self._normalized() == other._normalized()
+    # Naive fromkeys aliasing vs safe comprehension
+    aliased = dict.fromkeys(["a", "b"], [])
+    aliased["a"].append(42)
+    assert aliased["b"] == [42]  # BUG: shared list!
 
-        def __hash__(self) -> int:
-            return hash(self._normalized())
+    isolated: dict[str, list[int]] = {k: [] for k in ["a", "b"]}
+    isolated["a"].append(42)
+    assert isolated["b"] == []
+    print("[5] CPython traps verified: bool/int/float key, hash(-1)==-2, NaN identity, fromkeys aliasing")
 
-    r1 = SafeImmutableRoute("Get", "/V1/Embeddings")
-    r2 = SafeImmutableRoute("GET", "/v1/embeddings")
-    assert r1 == r2 and hash(r1) == hash(r2)
-    assert len({r1, r2}) == 1
-    print(
-        "  Verified: UnhashableRoute.__hash__ is None (TypeError caught), "
-        "mutable key bucket corruption demonstrated, and SafeImmutableRoute contract holds."
-    )
+
+# ---------------------------------------------------------------------------
+# 6. Adversarial hash collision slowdown (O(n) vs O(n^2))
+# ---------------------------------------------------------------------------
+
+class CollidingKey:
+    __slots__ = ("value",)
+
+    def __init__(self, value: int) -> None:
+        self.value = value
+
+    def __hash__(self) -> int:
+        return 42  # Constant hash forces full probe-chain scan
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, CollidingKey) and self.value == other.value
+
+
+def demo_collision_dos() -> None:
+    n = 1500
+    normal_keys = list(range(n))
+    evil_keys = [CollidingKey(i) for i in range(n)]
+
+    t0 = time.perf_counter()
+    normal_dict = {k: k for k in normal_keys}
+    normal_ms = (time.perf_counter() - t0) * 1000
+
+    t1 = time.perf_counter()
+    evil_dict = {k: i for i, k in enumerate(evil_keys)}
+    evil_ms = (time.perf_counter() - t1) * 1000
+
+    assert len(normal_dict) == len(evil_dict) == n
+    assert evil_ms > normal_ms * 5
+    print(f"[6] Collision DoS ({n} inserts): normal={normal_ms:.2f}ms vs constant-hash={evil_ms:.2f}ms")
 
 
 if __name__ == "__main__":
-    demo_compact_dict_resize_growth()
-    demo_numeric_boolean_key_collision()
-    demo_naive_quadratic_vs_routekey_linear_aggregation()
-    demo_eq_unhashable_trap_and_immutable_fix()
-    print("\nAll Module 02, Topic 02 demonstrations succeeded.")
+    demo_deduplication()
+    demo_tombstones()
+    demo_memory_compaction()
+    demo_setdefault_trap()
+    demo_cpython_traps()
+    demo_collision_dos()
+    print("All Day 5 examples passed.")

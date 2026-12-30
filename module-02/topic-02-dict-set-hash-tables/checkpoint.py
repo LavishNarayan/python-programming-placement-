@@ -1,65 +1,184 @@
-"""Module 02, Topic 02 Checkpoint: Immutable Case-Insensitive Request Fingerprinting."""
+"""Day 5 checkpoint stub: compact open-addressing hash map & collision diagnostics."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Hashable, Iterable, Iterator
+from dataclasses import dataclass
+
+DEFAULT_MIN_CAPACITY: int = 8
+PERTURB_SHIFT: int = 5
+EMPTY_SLOT: int = -1
+DUMMY_SLOT: int = -2
 
 
-class RequestFingerprint:
-    """Immutable, hashable HTTP request fingerprint with case-insensitive identity.
+@dataclass(frozen=True, slots=True)
+class HashTableStats:
+    """Diagnostic snapshot of a CompactHashMap's internal layout and probing."""
 
-    Specification:
-    1. Store `method`, `path`, and `client_id` as read-only `str` attributes,
-       preserving the exact strings passed to the constructor
-       (e.g., `RequestFingerprint("Post", "/V1/Chat", "Client-A").path == "/V1/Chat"`).
-    2. Enforce immutability: attempting to reassign or delete any attribute after
-       construction must raise `dataclasses.FrozenInstanceError` or `AttributeError`.
-    3. Case-insensitive `__eq__`:
-       - Return `True` iff `other` is a `RequestFingerprint` whose `(method, path, client_id)`
-         match `self`'s `(method, path, client_id)` case-insensitively.
-       - Return `NotImplemented` when `other` is not a `RequestFingerprint`.
-    4. Consistent `__hash__`:
-       - Must satisfy `fp1 == fp2 => hash(fp1) == hash(fp2)` across all case variations
-         so instances work reliably as `dict` keys and `set` members.
+    size: int
+    tombstones: int
+    capacity: int
+    entries_length: int
+    load_factor: float
+    live_load_factor: float
+    total_probes: int
+    total_resizes: int
 
-    Tip: You may either keep this class definition (using `__slots__` / `@property`
-    or custom `__setattr__`/`__delattr__`) or decorate it with
-    `@dataclass(frozen=True, slots=True)` and custom `__eq__` / `__hash__`.
+
+@dataclass(frozen=True, slots=True)
+class CollisionReport:
+    """Hash distribution and HashDoS risk metrics for a collection of keys."""
+
+    total_keys: int
+    unique_keys: int
+    distinct_hashes: int
+    bucket_count: int
+    max_bucket_depth: int
+    collision_count: int
+    collision_rate: float
+    is_high_risk: bool
+
+
+class CompactHashMap[K, V]:
+    """Compact insertion-ordered hash table modeled on CPython 3.6+ dict internals.
+
+    Uses a split representation:
+    - `_indices`: power-of-2 table storing EMPTY_SLOT (-1), DUMMY_SLOT (-2),
+      or a non-negative index into `_entries`.
+    - `_entries`: dense insertion-ordered array where deletions become None.
     """
 
-    method: str
-    path: str
-    client_id: str
+    def __init__(
+        self,
+        *,
+        hash_fn: Callable[[K], int] | None = None,
+        min_capacity: int = DEFAULT_MIN_CAPACITY,
+    ) -> None:
+        """Initialize an empty CompactHashMap.
 
-    def __init__(self, method: str, path: str, client_id: str) -> None:
-        # TODO: Store `method`, `path`, and `client_id` without mutating their original
-        # casing, and ensure attributes cannot be mutated or deleted after initialization.
-        raise NotImplementedError("Complete RequestFingerprint.__init__ in checkpoint.py")
+        Raises ValueError if min_capacity is a bool, < DEFAULT_MIN_CAPACITY,
+        or not a power of 2.
+        """
+        # TODO: Validate min_capacity and initialize _indices, _entries, counters, and _version.
+        raise NotImplementedError("Complete this checkpoint")
 
-    def __eq__(self, other: object) -> bool:
-        # TODO: Compare `(method, path, client_id)` case-insensitively against another
-        # `RequestFingerprint`; return `NotImplemented` for unrelated types.
-        raise NotImplementedError("Complete RequestFingerprint.__eq__ in checkpoint.py")
+    def set(self, key: K, value: V) -> None:
+        """Insert a new key-value pair or update an existing key's value in place.
 
-    def __hash__(self) -> int:
-        # TODO: Return a hash consistent with case-insensitive `__eq__`.
-        raise NotImplementedError("Complete RequestFingerprint.__hash__ in checkpoint.py")
+        - Must preserve the original key object when overwriting an equal key.
+        - Must check identity (`is`) before equality (`==`) to match CPython NaN semantics.
+        - Must reuse the first encountered DUMMY_SLOT when inserting a new key while
+          still appending the new entry to the end of `_entries`.
+        - Must resize/compact before load exceeds 2/3 (or len(_entries) >= capacity).
+        """
+        # TODO: Probe using unsigned 64-bit perturbation shift and handle update/insert/resize.
+        raise NotImplementedError("Complete this checkpoint")
+
+    def get(self, key: K, default: V | None = None) -> V | None:
+        """Return the value associated with key, or default if not present."""
+        # TODO: Probe for key and return its value or default.
+        raise NotImplementedError("Complete this checkpoint")
+
+    def delete(self, key: K) -> V:
+        """Remove key and return its value, raising KeyError(key) if absent.
+
+        Marks the index slot with DUMMY_SLOT (tombstone) and sets the entry slot
+        to None so probe chains remain intact and references can be garbage collected.
+        """
+        # TODO: Locate key, mark tombstone, clear entry slot, update counters/version.
+        raise NotImplementedError("Complete this checkpoint")
+
+    def compact(self) -> None:
+        """Rebuild the table to purge tombstones and right-size capacity.
+
+        Target capacity is max(min_capacity, next_power_of_two(max(1, size * 3))).
+        Must be a no-op if already clean and at target capacity.
+        """
+        # TODO: Rebuild only when tombstones, deleted entry gaps, or excess capacity exist.
+        raise NotImplementedError("Complete this checkpoint")
+
+    def items(self) -> Iterator[tuple[K, V]]:
+        """Yield (key, value) pairs in insertion order.
+
+        Raises RuntimeError if size changes or table compacts during iteration.
+        """
+        # TODO: Snapshot _version and iterate live entries in insertion order.
+        raise NotImplementedError("Complete this checkpoint")
+
+    def keys(self) -> Iterator[K]:
+        """Yield keys in insertion order with fail-fast mutation checks."""
+        # TODO: Delegate to items().
+        raise NotImplementedError("Complete this checkpoint")
+
+    def values(self) -> Iterator[V]:
+        """Yield values in insertion order with fail-fast mutation checks."""
+        # TODO: Delegate to items().
+        raise NotImplementedError("Complete this checkpoint")
+
+    def stats(self) -> HashTableStats:
+        """Return current structural and probe statistics."""
+        # TODO: Compute load_factor, live_load_factor, and return HashTableStats.
+        raise NotImplementedError("Complete this checkpoint")
+
+    def __getitem__(self, key: K) -> V:
+        """Return value for key or raise KeyError(key)."""
+        # TODO: Probe and return value or raise KeyError(key).
+        raise NotImplementedError("Complete this checkpoint")
+
+    def __setitem__(self, key: K, value: V) -> None:
+        """Assign value to key via set()."""
+        # TODO: Delegate to set().
+        raise NotImplementedError("Complete this checkpoint")
+
+    def __delitem__(self, key: K) -> None:
+        """Delete key via delete()."""
+        # TODO: Delegate to delete().
+        raise NotImplementedError("Complete this checkpoint")
+
+    def __contains__(self, key: object) -> bool:
+        """Return True if key is present in the map."""
+        # TODO: Probe without mutating table.
+        raise NotImplementedError("Complete this checkpoint")
+
+    def __len__(self) -> int:
+        """Return the number of live entries."""
+        # TODO: Return live size.
+        raise NotImplementedError("Complete this checkpoint")
+
+    def __iter__(self) -> Iterator[K]:
+        """Iterate keys in insertion order."""
+        # TODO: Delegate to keys().
+        raise NotImplementedError("Complete this checkpoint")
 
 
-def dedupe_requests(
-    requests: Iterable[RequestFingerprint],
-) -> list[RequestFingerprint]:
-    """Deduplicate `requests` in O(N) average time while preserving first-seen order.
+def detect_hash_collision_risk(
+    keys: Iterable[Hashable],
+    *,
+    hash_fn: Callable[[Hashable], int] | None = None,
+    bucket_count: int | None = None,
+) -> CollisionReport:
+    """Analyze hash distribution and HashDoS collision risk for a key iterable.
 
-    Specification:
-    - Accept any `Iterable[RequestFingerprint]` (including lazy iterators/generators).
-    - Treat two `RequestFingerprint` items as duplicates whenever `fp1 == fp2`
-      (case-insensitive match across `method`, `path`, and `client_id`).
-    - Return a `list[RequestFingerprint]` containing only the **first-seen**
-      `RequestFingerprint` instance for each unique request in exact first-seen order.
-    - Must run in O(N) average time using hash-based lookup (no O(N^2) list scans).
-
-    TODO:
-    - Deduplicate `requests` in O(N) time while preserving first-seen instances and order.
+    - Deduplicates keys preserving equality semantics (unique_keys).
+    - When bucket_count is None, picks the smallest power of 2 >= 8 satisfying
+      unique_keys <= (bucket_count * 2) // 3.
+    - When bucket_count is provided, raises ValueError if bool, < 1, or not a power of 2.
+    - is_high_risk is True when max_bucket_depth >= 8 or
+      (unique_keys >= 16 and collision_rate > 0.5).
     """
-    raise NotImplementedError("Complete dedupe_requests in checkpoint.py")
+    # TODO: Deduplicate keys, bucket raw hashes with bitmask, and populate CollisionReport.
+    raise NotImplementedError("Complete this checkpoint")
+
+
+def dedupe_preserve_order[T](
+    items: Iterable[T],
+    *,
+    key: Callable[[T], Hashable] | None = None,
+) -> list[T]:
+    """Deduplicate items in O(n) keeping the first occurrence in original order.
+
+    - When key is None, uses dict.fromkeys (raises TypeError for unhashable items).
+    - When key is provided, tracks seen hashable projections so unhashable items work.
+    """
+    # TODO: Implement O(n) order-preserving deduplication.
+    raise NotImplementedError("Complete this checkpoint")

@@ -37,7 +37,7 @@
     "topic_num": 2,
     "slug": "dict-set-hash-tables",
     "title": "dict & set Compact Hash Tables, Open Addressing & Collisions",
-    "completed": false
+    "completed": true
   },
   {
     "day": 6,
