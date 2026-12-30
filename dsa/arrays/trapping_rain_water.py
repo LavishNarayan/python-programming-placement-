@@ -66,5 +66,46 @@ def trap_rain_water_brute_force(height: Sequence[int]) -> int:
 
 
 def trap_rain_water(height: Sequence[int]) -> int:
-    """Entry point for computing trapped rain water (currently brute-force)."""
-    return trap_rain_water_brute_force(height)
+    """Compute trapped rain water optimally using converging two pointers.
+
+    Invariant:
+        Maintain `left` and `right` pointers along with running outer maxima
+        `left_max = max(height[0..left])` and `right_max = max(height[right..n-1])`.
+        - When `left_max <= right_max`, the true global right maximum for `left`
+          is at least `right_max >= left_max`, so `left_max` is the exact bottleneck
+          for index `left`.
+        - Symmetrically, when `right_max < left_max`, `right_max` is the exact
+          bottleneck for index `right`.
+
+    Time Complexity: O(n), where n = len(height) — one validation pass plus a single
+        converging two-pointer traversal visiting each bar at most once.
+    Space Complexity: O(1) — uses only constant auxiliary memory for indices and
+        running boundary maxima.
+    """
+    _validate_heights(height)
+    n = len(height)
+    if n < 3:
+        return 0
+
+    # Time Complexity: O(n) | Space Complexity: O(1)
+    left = 0
+    right = n - 1
+    left_max = height[left]
+    right_max = height[right]
+    trapped = 0
+
+    while left < right:
+        if left_max <= right_max:
+            left += 1
+            if height[left] >= left_max:
+                left_max = height[left]
+            else:
+                trapped += left_max - height[left]
+        else:
+            right -= 1
+            if height[right] >= right_max:
+                right_max = height[right]
+            else:
+                trapped += right_max - height[right]
+
+    return trapped
