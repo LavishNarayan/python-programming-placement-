@@ -45,7 +45,7 @@
     "topic_num": 3,
     "slug": "pyobject-arrays-collections-heapq-bisect",
     "title": "PyObject vs. C Arrays & Production stdlib (collections, heapq, bisect)",
-    "completed": false
+    "completed": true
   },
   {
     "day": 7,
